@@ -49,8 +49,12 @@ jobs:
           jq -r '.files[]' "$RUNNER_TEMP/mirror.json" | while read -r f; do
             case "$f" in *..*|/*) echo "bad path $f"; exit 1;; esac
             mkdir -p "site/$(dirname "$f")"
-            curl -fsS --retry 5 --retry-all-errors "$SRC/$f" -o "site/$f"
+            # Cloudflare answers .../index.html with a redirect to .../ : ask for that, follow redirects
+            url="$SRC/$f"; case "$f" in index.html|*/index.html) url="$SRC/${f%index.html}";; esac
+            curl -fsSL --retry 5 --retry-all-errors "$url" -o "site/$f"
+            [ -s "site/$f" ] || { echo "::error::$f came out empty"; exit 1; }
           done
+          grep -q 'type="module"' site/index.html || { echo "::error::index.html is not the page"; exit 1; }
           cp "$RUNNER_TEMP/mirror.json" site/mirror.json
           touch site/.nojekyll
           echo "$version" > version.txt
