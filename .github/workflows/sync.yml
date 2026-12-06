@@ -1,0 +1,81 @@
+name: Copiar SimsOfOdyn
+
+# The mirror of https://simsofodyn.pages.dev without Cloudflare, for the LaLiga blocks.
+# Every 15 minutes it reads mirror.json from the live site (the list of files of the build and a
+# hash of them all, written by web/vite.config.ts in Edudino/ForeverSim) and, when the hash
+# changed, downloads those files and publishes them on GitHub Pages. GitHub's runners are not in
+# Spain, so the blocks do not reach them. Public repository: Actions minutes are free.
+# version.txt is committed with each new copy, which also keeps the schedule alive (GitHub
+# turns off schedules in repositories with no commits for 60 days).
+# Source of this file: Edudino/ForeverSim scripts/mirror/.
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download the live site when it changed
+        id: get
+        run: |
+          set -euo pipefail
+          SRC=https://simsofodyn.pages.dev
+          curl -fsS --retry 5 --retry-all-errors "$SRC/mirror.json?t=$(date +%s)" -o "$RUNNER_TEMP/mirror.json"
+          version="$(jq -r .version "$RUNNER_TEMP/mirror.json")"
+          echo "Live: $version, copied: $(cat version.txt 2>/dev/null || echo none)"
+          if [ "$version" = "$(cat version.txt 2>/dev/null)" ] && [ "${{ github.event_name }}" = schedule ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          mkdir -p site
+          jq -r '.files[]' "$RUNNER_TEMP/mirror.json" | while read -r f; do
+            case "$f" in *..*|/*) echo "bad path $f"; exit 1;; esac
+            mkdir -p "site/$(dirname "$f")"
+            curl -fsS --retry 5 --retry-all-errors "$SRC/$f" -o "site/$f"
+          done
+          cp "$RUNNER_TEMP/mirror.json" site/mirror.json
+          touch site/.nojekyll
+          echo "$version" > version.txt
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Copied $(jq '.files | length' site/mirror.json) files, $(du -sh site | cut -f1), version $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/configure-pages@v5
+        if: steps.get.outputs.changed == 'true'
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.get.outputs.changed == 'true'
+        with:
+          path: site
+
+      - id: deploy
+        if: steps.get.outputs.changed == 'true'
+        uses: actions/deploy-pages@v4
+
+      - name: Remember the copied version
+        if: steps.get.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.txt
+          git diff --cached --quiet || { git commit -m "Copia ${{ steps.get.outputs.version }}" && git push; }
